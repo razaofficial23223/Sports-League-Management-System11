@@ -2212,17 +2212,19 @@ elif page == "PDF & Excel Reports":
         st.info("No report data available.")
 
 
+
 elif page == "Database Management":
-    import os
-    import shutil
+    import tempfile
     from datetime import datetime
 
     st.title("🗄️ Database Management")
     st.write("Manage database backup and database information.")
 
-    DB_PATH = "/kaggle/working/SportsLeague/sports_league.db"
-    BACKUP_DIR = "/kaggle/working/SportsLeague/Backups"
-
+    # Cloud-safe temporary backup folder
+    BACKUP_DIR = os.path.join(
+        tempfile.gettempdir(),
+        "SportsLeagueBackups"
+    )
     os.makedirs(BACKUP_DIR, exist_ok=True)
 
     if os.path.exists(DB_PATH):
@@ -2231,26 +2233,23 @@ elif page == "Database Management":
         db_size = os.path.getsize(DB_PATH) / 1024
 
         col1, col2 = st.columns(2)
-
         col1.metric("Database Size", f"{db_size:.2f} KB")
 
         conn = get_connection()
-
         table_list = pd.read_sql_query(
             "SELECT name FROM sqlite_master WHERE type='table'",
             conn
         )
+        conn.close()
 
         col2.metric("Total Tables", len(table_list))
 
         st.subheader("📋 Database Tables")
         st.dataframe(
             table_list,
-            use_container_width=True,
+            width="stretch",
             hide_index=True
         )
-
-        conn.close()
 
         st.divider()
         st.subheader("💾 Create Database Backup")
@@ -2267,48 +2266,69 @@ elif page == "Database Management":
                 backup_name
             )
 
-            shutil.copy2(DB_PATH, backup_path)
+            try:
+                source = sqlite3.connect(DB_PATH)
+                backup = sqlite3.connect(backup_path)
 
-            conn = get_connection()
+                source.backup(backup)
 
-            conn.execute(
-                """
-                INSERT INTO database_backups
-                (backup_name, backup_path, status)
-                VALUES (?, ?, ?)
-                """,
-                (backup_name, backup_path, "Completed")
-            )
+                backup.close()
+                source.close()
 
-            conn.commit()
-            conn.close()
+                conn = get_connection()
+                conn.execute(
+                    """
+                    INSERT INTO database_backups
+                    (backup_name, backup_path, status)
+                    VALUES (?, ?, ?)
+                    """,
+                    (backup_name, backup_path, "Completed")
+                )
+                conn.commit()
+                conn.close()
 
-            st.success("Database Backup Created Successfully!")
-            st.rerun()
+                st.success("Database Backup Created Successfully!")
+                st.rerun()
 
+            except Exception as e:
+                st.error(f"Backup failed: {e}")
+
+        st.divider()
         st.subheader("📂 Backup History")
 
         conn = get_connection()
-
         backups = pd.read_sql_query(
             """
-            SELECT id, backup_name, created_at, status
+            SELECT id, backup_name, backup_path, created_at, status
             FROM database_backups
             ORDER BY id DESC
             """,
             conn
         )
-
         conn.close()
 
         if backups.empty:
             st.info("No backups available.")
         else:
             st.dataframe(
-                backups,
-                use_container_width=True,
+                backups.drop(columns=["backup_path"]),
+                width="stretch",
                 hide_index=True
             )
+
+            latest = backups.iloc[0]
+            latest_path = latest["backup_path"]
+
+            if os.path.isfile(latest_path):
+                with open(latest_path, "rb") as f:
+                    st.download_button(
+                        "📥 Download Latest Backup",
+                        data=f.read(),
+                        file_name=latest["backup_name"],
+                        mime="application/octet-stream"
+                    )
+            else:
+                st.info("Create a new backup to download it.")
 
     else:
         st.error("Database file not found!")
